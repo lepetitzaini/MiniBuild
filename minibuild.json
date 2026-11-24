@@ -1,0 +1,22 @@
+{
+  "modules": [
+    { "name": "core", "directory": "core", "dependencies": [] },
+    { "name": "resolver", "directory": "resolver", "dependencies": [{ "module": "core" }] },
+    { "name": "engine", "directory": "engine", "dependencies": [{ "module": "core" }] },
+    {
+      "name": "cli",
+      "directory": "cli",
+      "dependencies": [{ "module": "core" }, { "module": "resolver" }, { "module": "engine" }]
+    },
+    {
+      "name": "fx",
+      "directory": "fx",
+      "dependencies": [
+        { "module": "core" },
+        { "module": "resolver" },
+        { "module": "engine" },
+        { "artifact": { "group": "org.openjfx", "name": "javafx-controls" }, "version": "21.0.5" }
+      ]
+    }
+  ]
+}

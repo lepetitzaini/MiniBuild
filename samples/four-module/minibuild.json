@@ -1,0 +1,23 @@
+{
+  "modules": [
+    { "name": "base", "directory": "base", "dependencies": [] },
+    { "name": "parser", "directory": "parser", "dependencies": [{ "module": "base" }] },
+    {
+      "name": "report",
+      "directory": "report",
+      "dependencies": [
+        { "module": "base" },
+        { "artifact": { "group": "demo", "name": "text" }, "version": "2.0" }
+      ]
+    },
+    {
+      "name": "app",
+      "directory": "app",
+      "dependencies": [
+        { "module": "parser" },
+        { "module": "report" },
+        { "artifact": { "group": "demo", "name": "text" }, "version": "1.0" }
+      ]
+    }
+  ]
+}

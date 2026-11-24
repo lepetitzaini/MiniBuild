@@ -1,0 +1,40 @@
+trigger:
+  branches:
+    include:
+      - '*'
+
+pr:
+  branches:
+    include:
+      - '*'
+
+pool:
+  vmImage: ubuntu-latest
+
+variables:
+  mavenRepo: '$(Pipeline.Workspace)/.m2/repository'
+
+stages:
+  - stage: Build
+    jobs:
+      - job: Verify
+        steps:
+          - task: JavaToolInstaller@0
+            inputs:
+              versionSpec: '21'
+              jdkArchitectureOption: 'x64'
+              jdkSourceOption: 'PreInstalled'
+
+          - task: Cache@2
+            inputs:
+              key: '"maven" | "$(Agent.OS)" | **/pom.xml'
+              path: '$(mavenRepo)'
+
+          - bash: mvn --batch-mode --no-transfer-progress -Dmaven.repo.local="$(mavenRepo)" clean verify
+            displayName: Verify all five Maven modules
+
+          - task: PublishTestResults@2
+            condition: succeededOrFailed()
+            inputs:
+              testResultsFormat: JUnit
+              testResultsFiles: '**/target/surefire-reports/TEST-*.xml'
