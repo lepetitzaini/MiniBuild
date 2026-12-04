@@ -20,11 +20,7 @@
     </dependency>
     <dependency>
       <groupId>org.example.minibuild</groupId>
-      <artifactId>minibuild-resolver</artifactId>
-    </dependency>
-    <dependency>
-      <groupId>org.example.minibuild</groupId>
-      <artifactId>minibuild-engine</artifactId>
+      <artifactId>minibuild-bootstrap</artifactId>
     </dependency>
     <dependency>
       <groupId>org.openjfx</groupId>
