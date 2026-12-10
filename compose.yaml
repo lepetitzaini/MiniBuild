@@ -1,0 +1,24 @@
+x-workspace: &workspace
+  user: "${LOCAL_UID:-1000}:${LOCAL_GID:-1000}"
+  working_dir: /workspace
+  volumes:
+    - .:/workspace
+
+services:
+  verify:
+    <<: *workspace
+    build:
+      context: .
+      target: toolchain
+    environment:
+      HOME: /tmp
+      MAVEN_CONFIG: /tmp/.m2
+      MAVEN_OPTS: -Duser.home=/tmp
+    entrypoint: ["mvn", "--batch-mode", "--no-transfer-progress", "-Dmaven.repo.local=/workspace/.minibuild/maven"]
+    command: ["clean", "verify"]
+
+  cli:
+    <<: *workspace
+    build:
+      context: .
+      target: cli
