@@ -1,218 +1,304 @@
 # MiniBuild
 
-MiniBuild is a Java build tool with a command-line interface and a JavaFX desktop application.
-The five Maven modules share a synchronous build API and immutable events.
+MiniBuild is a Java 21 build tool for multi-module projects. It reads a
+`minibuild.json` file, resolves dependencies from a local directory, and
+compiles, tests, and packages each module in dependency order. Independent
+tasks can run in parallel. On subsequent builds, MiniBuild checks SHA-256
+hashes of inputs and outputs to skip work that is still up to date.
 
-## Build
+Use the **CLI** to run builds in a terminal or CI. The **JavaFX desktop app**
+lets you trace a version conflict, see which tasks ran in parallel, and read
+the logs for a single task. Both interfaces use the same build engine.
 
-Use JDK 21 and Maven. Run this command from the repository root.
+[Installation](#installation-and-setup) · [First build](#your-first-build) ·
+[CLI](#command-line-manual) · [Desktop app](#desktop-manual) ·
+[Project format](#configure-your-own-project) · [Troubleshooting](#troubleshooting)
 
-```sh
-mvn clean verify
-```
+## Installation and setup
 
-Run the shared contracts with `mvn -pl core test`. Use
-`mvn -Pcoverage,distribution clean verify` to run the suite, generate per-module
-JaCoCo reports under `target/site/jacoco/` and build an executable
-`cli/target/minibuild-cli-*-all.jar`. The test suite uses isolated temporary
-projects for compiler, forked JUnit, custom task and incremental build checks.
+### Build from source
 
-Azure Pipelines validates pushes and pull requests, rebuilds MiniBuild with
-its own CLI and packages Linux and Windows installers. See
-[Azure setup and release instructions](packaging/README.md) for the required
-GitHub check, release credentials and local reproduction commands.
-
-## Docker
-
-Run these commands from the repository root with Docker Engine, BuildKit and
-Docker Compose v2. The containers supply Maven 3.9.11 and JDK 21. On Linux,
-set the host IDs in each shell so generated files belong to your user.
-The defaults are 1000 for both IDs.
+Install **Git**, a **JDK 21** with `java`, `javac`, and `jar` on your path,
+and **Maven 3.9**. The desktop launcher also uses **Python 3** on Linux x64
+or Windows x64. Maven downloads JavaFX and the other build dependencies on
+the first run.
 
 ```sh
-export LOCAL_UID="$(id -u)" LOCAL_GID="$(id -g)"
-docker compose run --rm --build verify
+git clone https://github.com/lepetitzaini/MiniBuild.git
+cd MiniBuild
+mvn -version
+mvn -Pdistribution clean verify
 ```
 
-The `verify` service runs `mvn clean verify` against the working tree, including
-uncommitted changes. All five modules compile, including the JavaFX module.
-Maven writes its dependency cache to `.minibuild/maven/` and test reports to
-each module's `target/surefire-reports/`. For a faster test cycle, pass Maven
-arguments, for example `docker compose run --rm verify -pl resolver -am test`.
-Launch the JavaFX desktop window on the host as described below.
+Check that `mvn -version` reports Java 21. The `distribution` profile runs
+the build with packaging enabled for the standalone CLI. After the tests
+pass, look for `cli/target/minibuild-cli-0.1.0-SNAPSHOT-all.jar`.
+Run the examples below from the repository root.
 
-### Run the CLI with Docker
+### Use a packaged release
 
-Build the CLI image after changing MiniBuild itself. The image build runs
-the full Maven verification and prepares both sample JARs. The runtime uses
-a full JDK for compilation and includes the standalone JUnit runner.
+When a [release](https://github.com/lepetitzaini/MiniBuild/releases) is
+available, choose `MiniBuild.deb` for Ubuntu x64 or `MiniBuild.msi` for
+Windows x64. Open the installer with your system package manager. Both
+packages include the desktop app, a `minibuild-cli` launcher, JavaFX, and
+a Java runtime with the compiler.
 
-```sh
-docker compose build cli
-docker compose run --rm cli
-docker compose run --rm cli inspect samples/four-module/minibuild.json /opt/minibuild/samples/local highest-version
-docker compose run --rm cli build samples/four-module/minibuild.json /opt/minibuild/samples/local nearest-wins app:package
-```
+For the standalone `minibuild-cli.jar`, install JDK 21 and run
+`java -jar minibuild-cli.jar` followed by the [CLI arguments](#command-line-manual).
+The walkthrough uses the sample files from the source checkout.
 
-The default inspection selects `demo:text:1.0` for `app`. Highest-version
-selects `2.0`. Repeat the build command to see cache hits. The working tree
-is mounted at `/workspace`, so the sample's outputs and incremental cache
-survive container removal. For your own project, pass its descriptor and
-local artifact repository as paths relative to the repository root.
-The Maven cache and MiniBuild's artifact repository use different layouts.
+## Your first build
 
-## Module ownership
+The [four-module sample](samples/four-module/minibuild.json) contains a
+version conflict. Both `parser` and `report` depend on `base`. The application
+uses both modules and asks for `demo:text:1.0` directly, while `report` asks
+for `demo:text:2.0`.
 
-| Path | Owner | Responsibility |
-| --- | --- | --- |
-| `core/` | All three | Shared contracts in `org.example.minibuild.core`. Review API changes with the owners of the affected callers. |
-| `resolver/`, descriptor fixtures | Descriptor and resolution owner | Handwritten parser, local metadata, version comparison, ranges, exclusions, cycles, selected JARs and explanations. |
-| `engine/` | Build engine owner | Planning, thread pool, SHA-256 cache, clean, compile, forked tests, packaging and custom tasks. |
-| `cli/`, `fx/`, `packaging/`, Azure | Frontends and delivery owner | Command-line commands, JavaFX views, acceptance tests, installers, self-build verification and releases. |
-
-The engine receives a `DescriptorReader` and a `DependencyResolver` through its
-constructor. Both frontends call `BuildServices.create()` in the engine. This factory wires the JSON reader
-and local resolver into `DefaultBuildService`.
-The engine owner can use stub readers and resolvers. The frontends can exercise
-their views and commands with a fake service and real event types.
-
-## Descriptor and repository conventions
-
-`minibuild.json` describes this repository. The four-module example is in
-`samples/four-module/minibuild.json`. The root contains a `modules` array in
-declaration order. Each module requires `name` and `directory`. Resolve the directory
-relative to the descriptor's parent. `dependencies` and `customTasks` default to empty arrays.
-
-| JSON form | Meaning |
-| --- | --- |
-| `{"module":"base"}` | Workspace module dependency. |
-| `{"artifact":{"group":"demo","name":"text"},"version":"[1.0,2.0)"}` | Local library dependency with a version request. |
-| `"exclusions":[{"group":"demo","name":"text"}]` | Optional field on either dependency form. Excludes the library below that edge. |
-| `{"name":"generate","dependsOn":[{"module":"base","name":"compile"}],"command":["tool","arg"],"inputs":["schema.txt"],"outputs":["generated.txt"]}` | Custom task. The command is an argument vector. Run it in the module directory and resolve input and output paths there. |
-
-The local repository uses `<group path>/<name>/<version>/<name>-<version>.jar`.
-Dots in the group become directory separators. A sibling `dependencies.json`
-holds a `dependencies` array of library requests. The sample has metadata for
-`demo:text` versions `1.0` and `2.0`. To exercise resolution from the repository root, create two metadata-only
-fixture JARs using JDK 21. Each command packages the adjacent metadata as a resource.
-Run these commands on a fresh checkout before the first inspection.
+**1. Prepare the sample libraries.** Run these commands once in a fresh
+checkout. They package the supplied metadata into two small JARs so you can
+try dependency resolution locally.
 
 ```sh
 jar --create --file samples/local/demo/text/1.0/text-1.0.jar -C samples/local/demo/text/1.0 dependencies.json
 jar --create --file samples/local/demo/text/2.0/text-2.0.jar -C samples/local/demo/text/2.0 dependencies.json
 ```
 
-After `mvn clean verify`, run the CLI from the repository root. This example uses
-a POSIX shell and the default Maven repository. On Windows use the platform
-classpath separator and the corresponding local paths.
+**2. Compare the two strategies.** Set the CLI path once for this terminal
+session. In PowerShell, use `$cli = "cli/target/minibuild-cli-0.1.0-SNAPSHOT-all.jar"`
+in place of the first line.
 
 ```sh
-cli_cp="cli/target/classes:engine/target/classes:resolver/target/classes:core/target/classes"
-cli_cp="$cli_cp:$HOME/.m2/repository/org/junit/platform/junit-platform-console-standalone/1.11.4/junit-platform-console-standalone-1.11.4.jar"
-java -cp "$cli_cp" org.example.minibuild.cli.MiniBuild inspect samples/four-module/minibuild.json samples/local nearest-wins
-java -cp "$cli_cp" org.example.minibuild.cli.MiniBuild inspect samples/four-module/minibuild.json samples/local highest-version
-java -cp "$cli_cp" org.example.minibuild.cli.MiniBuild build samples/four-module/minibuild.json samples/local nearest-wins app:package
+cli="cli/target/minibuild-cli-0.1.0-SNAPSHOT-all.jar"
+java -jar "$cli" inspect samples/four-module/minibuild.json samples/local nearest-wins
+java -jar "$cli" inspect samples/four-module/minibuild.json samples/local highest-version
 ```
 
-The sample compiles four Java modules and runs a JUnit test in a separate JVM.
-Its `sample.Main` entry point prints `Hello, MiniBuild!`.
-MiniBuild writes classes to `target/minibuild/` and packages `target/<module>.jar`.
-A build returns exit code 0 on success, 1 for project or task failure and 2 for invalid arguments.
+Look under `app` in each result. MiniBuild lists the selected version and
+the dependency paths that requested each candidate.
 
-## JavaFX dependency explorer
+| Strategy | Selected for `app` | Reason |
+| --- | --- | --- |
+| `nearest-wins` | `1.0` | The direct request is one edge closer than the request through `report`. Declaration order breaks ties. |
+| `highest-version` | `2.0` | The resolver compares the candidate versions numerically and selects the highest. |
 
-On a Linux or Windows desktop with JDK 21, Maven and Python 3, run these
-commands from the repository root. On Windows use `python` for `python3`.
+MiniBuild resolves each module separately, so `report` uses `2.0` in both runs.
+
+**3. Build all four modules.** Run this command twice.
 
 ```sh
-mvn -Pdistribution clean verify
+java -jar "$cli" build samples/four-module/minibuild.json samples/local
+```
+
+On a fresh checkout, the first build runs `compile`, `test`, and `package`
+for each module. Look for `app:package SUCCEEDED` and
+`samples/four-module/app/target/app.jar`. The second build reports
+`SKIPPED` for all 12 tasks.
+
+**4. Run the application.** Each module has its own JAR. Put all four on
+the classpath. On Windows, replace the three `:` separators with `;`.
+
+```sh
+java -cp "samples/four-module/base/target/base.jar:samples/four-module/parser/target/parser.jar:samples/four-module/report/target/report.jar:samples/four-module/app/target/app.jar" sample.Main
+```
+
+The program prints `Hello, MiniBuild!`.
+
+To try an incremental build, change `input.strip()` to `input.trim()` in
+[Parser.java](samples/four-module/parser/src/main/java/sample/Parser.java)
+and repeat step 3. Only `parser` and its consumer `app` rebuild. Restore the
+original line when you finish.
+
+## Command-line manual
+
+```text
+java -jar <cli.jar> inspect <descriptor> <repository> [strategy]
+java -jar <cli.jar> build   <descriptor> <repository> [strategy [module:task ...]]
+```
+
+- `inspect` resolves dependencies and explains version choices without running tasks.
+- `build` runs the requested targets and their prerequisites. With no targets, it packages every module.
+- `descriptor` is the path to your JSON file. `repository` is the root directory containing local libraries. An empty directory works for projects with only workspace modules.
+- The default strategy is `nearest-wins`. **Specify a strategy before the first target**, even when using the default.
+
+For example, run the tests for `parser`, then clean and repackage `app` in a separate build.
+
+```sh
+java -jar "$cli" build samples/four-module/minibuild.json samples/local nearest-wins parser:test
+java -jar "$cli" build samples/four-module/minibuild.json samples/local nearest-wins app:clean app:package
+```
+
+| Target | What it does |
+| --- | --- |
+| `app:compile` | Compiles prerequisite modules first, then compiles `app/src/main/java` into `app/target/minibuild/classes/`. |
+| `app:test` | Compiles `app`, compiles tests from `app/src/test/java`, and runs JUnit in a separate JVM when tests are present. |
+| `app:package` | Runs the test prerequisite and packages the module's compiled classes in `app/target/app.jar`. |
+| `app:clean` | Removes `app/target/minibuild/` and `app/target/app.jar`. Runs only when requested. |
+
+Targeting `app:package` compiles the modules that `app` needs. Use the
+untargeted build in step 3 to produce all four JARs.
+
+**Exit codes** are `0` for success, `1` for a project or build failure, and
+`2` for invalid arguments. A task marked `BLOCKED` depends on a failed task.
+Find the first `FAILED` entry and read its compiler, test, or command output.
+
+## Desktop manual
+
+After the Maven distribution build, launch the desktop app from the checkout.
+On Windows, use `python` in place of `python3`.
+
+```sh
 python3 -B ci/run_fx.py
 ```
 
-The launcher uses the Maven artifacts and the platform's JavaFX libraries.
-Set `MAVEN_REPO` if your local Maven repository differs from `~/.m2/repository`.
-It creates any missing sample JARs under `samples/local/demo/text` and opens
-the four-module sample for inspection. It runs no build tasks until you click **Build**.
+The launcher prepares any missing sample JARs and opens the sample in
+**Dependencies**. Set `MAVEN_REPO` to your Maven cache directory if it
+differs from `~/.m2/repository`.
 
-1. Expand a module to see its dependency paths. The conflict button cycles
-   through conflicting libraries, counted once per consuming module and artifact.
-2. Under `app`, select either occurrence of `demo:text`. **Why this version?**
-   shows the selected JAR, the resolver's explanation and all requests.
-   The outlined path identifies the row you clicked. **Omitted** means that
-   version is absent from this module's effective classpath.
-3. Switch from **Nearest wins** to **Highest version**. The view refreshes
-   automatically. The selected version for `app` changes from 1.0 to 2.0.
-   Inspect the separate `report` root to see why its own classpath stays at 2.0.
-4. To inspect your own project, choose the descriptor and local repository,
-   then click **Inspect**. **Build** opens **Build timeline** and refreshes
-   **Dependencies** with the resolution used for that build.
+1. **Inspect a project.** Use the **…** buttons to choose a **Project descriptor** and **Local repository**, then click **Inspect**.
+2. **Trace a conflict.** In the sample, expand `app` and select `demo:text`. **Why this version?** shows the winning JAR and the paths that requested it. **Omitted** marks a version excluded from this module's classpath. Change **Conflict strategy** to **Highest version** to see the selection update.
+3. **Watch a build.** Set **Workers** to 2 and click **Build**. The app packages every module. **Build timeline** shows one lane per active worker. Hover over a bar for timing. If tasks overlap, **Show overlap** zooms in on the longest overlap.
+4. **Read the logs.** Click a bar or double-click a **Tasks** row to filter **Live log**. Choose **All tasks** to clear the filter. Turn off **Follow** to pause scrolling.
 
-### Inspect parallel work
+If you already built the sample in the CLI, the desktop app can reuse its
+cache. Skipped and blocked tasks appear in **Tasks** without timeline bars.
+Change a source file to see work on the next build.
 
-1. Keep **Workers** at 2 and build the four-module sample. The chart uses
-   one lane per worker that started a task. The shared horizontal axis measures
-   elapsed time from the build request, including resolution and idle gaps.
-   Blue bars are running, green bars succeeded and red bars failed.
-2. When tasks overlap on different workers, **Show overlap** centers the chart
-   on the longest overlapping pair after the build finishes. Use **+** and
-   **−** to zoom, then scroll horizontally. Hover for exact task names, start
-   offsets and durations. Very short tasks have a minimum two-pixel marker.
-3. Click a bar or double-click a **Tasks** row to filter **Live log**. Choose
-   **All tasks** to reset the filter. Turn off **Follow** to pause scrolling.
-   Select a row and press Ctrl+C to copy its message with task and timing.
-   The log keeps the latest 5,000 events. The task list retains every outcome.
-4. Build again with unchanged inputs. The sample should report 12 skipped
-   tasks. Skipped and blocked tasks have no start event, so their worker and
-   duration are blank in **Tasks** and they occupy no time on the chart.
-   Edit a source in `parser` to see `parser` and `app` rebuild while `base`
-   and `report` stay cached. Changing the worker limit alone keeps caches valid.
+## Configure your own project
 
-Tree model tests run without a display. Azure's Test stage also runs the
-JavaFX control tests on a virtual display. On a Linux desktop run
-`mvn -pl fx -am -Dminibuild.uiTests=true test` or prefix it with
-`xvfb-run -a` on a headless machine with Xvfb, xauth and GTK 3.
+Place `minibuild.json` at the project root. Give each module a unique name
+and a distinct directory relative to that root. In this example, put Java
+sources in `lib/src/main/java/` and `app/src/main/java/`.
 
-## Self-build and resolution
+```json
+{
+  "modules": [
+    { "name": "lib", "directory": "lib" },
+    {
+      "name": "app",
+      "directory": "app",
+      "dependencies": [{ "module": "lib" }]
+    }
+  ]
+}
+```
 
-For a self-build, populate a separate local repository with JUnit Platform Console
-Standalone 1.11.4 and the platform-specific JavaFX 21.0.5 controls, graphics and
-base JARs using the layout above. Declare controls → graphics → base in the
-corresponding metadata. Run the CLI with `build minibuild.json <repository>`.
+By default, the directory containing the descriptor is the project root.
+Use the optional top-level `rootDirectory` field to point elsewhere.
+MiniBuild stores task fingerprints in `.minibuild/cache/` under that root.
+A missing or modified output invalidates its cache entry.
 
-Resolve each consuming module separately. Each range nominates the highest local
-version that matches it. Nearest-wins uses the shortest path from the consuming
-module, resolving equal depths by descriptor declaration order. Highest-version
-uses numeric version comparison. The resolver returns the ordered external
-classpath and a tree rooted at the consuming module. Keep losing requests and
-their paths available for the conflict explanation. A rejected version contributes
-no dependencies to the effective classpath.
+For example, if you saved the descriptor in `demo/minibuild.json` under the
+checkout, create an empty `demo/repo/` directory and run these commands
+with the [CLI path set in step 2](#your-first-build).
 
-Descriptor errors include the file and one-based line. Anchor a missing-field
-error to the opening line of its object. The parser and version rules get their
-test tables before their implementations.
+```sh
+java -jar "$cli" inspect demo/minibuild.json demo/repo
+java -jar "$cli" build demo/minibuild.json demo/repo
+```
 
-## Build behavior
+### Local libraries
 
-- A target identifies a module and a task, such as `app:package`. Build its
-  prerequisites first. An empty list selects `package` in all modules. Run
-  `clean` only when requested.
-- Validate both input and output hashes before reporting a cache hit. A changed
-  source invalidates its module and its dependents. A missing or altered output
-  invalidates the cached result. Store build state under `.minibuild/`.
-- A running task emits `Started`, any `LogLine` events, and one `Finished`.
-  The worker and timestamps identify its timeline lane. A cache hit emits
-  `Finished(SKIPPED)`. A failed prerequisite yields `Finished(BLOCKED)`.
-  Finish every planned task exactly once. Workers send events to a synchronized
-  per-build trace. JavaFX drains snapshots every 100 ms and once on completion.
-- Return compile and test failures in `BuildResult`. The test action supplies
-  JUnit on its test compilation and forked execution classpaths.
+Add a library request to a module's `dependencies` array. The following
+request accepts versions from `1.0` inclusive to `2.0` exclusive.
 
-## Four-module acceptance fixture
+```json
+{
+  "artifact": { "group": "demo", "name": "text" },
+  "version": "[1.0,2.0)"
+}
+```
 
-| Action | Expected observation |
+MiniBuild picks the highest matching local version for each request before
+applying the conflict strategy. Use `"version": "1.0"` for an exact request.
+Place each JAR under `<repository>/<group path>/<name>/<version>/<name>-<version>.jar`.
+Dots in a group name become directory separators.
+
+For example, `demo:text:1.0` lives at `demo/text/1.0/text-1.0.jar` under the
+repository. An optional sibling `dependencies.json` lists its own library
+dependencies. If absent, MiniBuild treats the library as having none.
+For a library with one transitive dependency, the file might contain
+
+```json
+{
+  "dependencies": [
+    { "group": "org.example", "name": "util", "version": "1.2" }
+  ]
+}
+```
+
+To exclude that library along one dependency path, add
+`"exclusions": ["org.example:util"]` to the relevant dependency object.
+Supply the JARs locally. MiniBuild reads JSON metadata and does not download
+dependencies from Maven Central.
+
+### Custom tasks
+
+Add a `customTasks` array to a module. For example, this entry creates a
+source archive after compilation using the JDK's `jar` command.
+
+```json
+{
+  "name": "sources",
+  "dependsOn": ["compile"],
+  "command": ["jar", "--create", "--file", "target/sources.jar", "-C", "src/main/java", "."],
+  "inputs": ["src/main/java"],
+  "outputs": ["target/sources.jar"]
+}
+```
+
+After adding the entry to `app` in the two-module example, run
+
+```sh
+java -jar "$cli" build demo/minibuild.json demo/repo nearest-wins app:sources
+```
+
+The result is `demo/app/target/sources.jar`. Commands run in the module directory.
+Give each argument its own array element. Paths are relative to the module.
+Use `{"module":"lib","name":"test"}` in `dependsOn` for a task in another
+module. Tasks with no declared outputs run every time they are requested.
+
+## Docker
+
+With Docker Engine, BuildKit, and Docker Compose v2, you can run the CLI
+without installing Java or Maven on the host. On Linux, run
+`export LOCAL_UID="$(id -u)" LOCAL_GID="$(id -g)"` first so generated files
+belong to your user.
+
+```sh
+docker compose build cli
+docker compose run --rm cli
+docker compose run --rm cli build samples/four-module/minibuild.json /opt/minibuild/samples/local
+```
+
+The default command inspects the bundled sample. The build above uses the
+sample libraries inside the image and writes outputs to the mounted checkout.
+Rebuild the image after changing MiniBuild's source. To run Maven verification
+against the working tree, use `docker compose run --rm --build verify`.
+
+## Troubleshooting
+
+| Symptom | What to check |
 | --- | --- |
-| Inspect `app` with nearest-wins | Its direct request for `demo:text:1.0` wins over `app → report → demo:text:2.0`. |
-| Inspect `app` with highest-version | Version `2.0` wins. Both request paths appear in the explanation. |
-| Build with two workers | After `base` is ready, `parser` and `report` can overlap. `app` waits for both. |
-| Build again with the same inputs | All four modules are skipped. |
-| Edit a source in `parser` and rebuild | `parser` and `app` rebuild. `base` and `report` are skipped. |
+| `No matching JAR` | Check the repository root, requested version, and JAR filename. For the sample, run the two `jar` commands in step 1. |
+| `Unable to access jarfile` | Run `mvn -Pdistribution clean verify` from the repository root and check the `-all.jar` filename and `cli` variable. |
+| `Java compilation requires a JDK` | Check `java -version`, `javac -version`, and `mvn -version`. Point `JAVA_HOME` and your path at JDK 21. |
+| `Dependency cycle` or `Task cycle` | Follow the reported path and remove the dependency that leads back to an earlier module, library, or task. |
+| `Build already running` | Wait for the other CLI or desktop build in the same project root to finish. |
+
+## Development
+
+The Maven build covers seven modules. `core` defines the shared API,
+`resolver` reads descriptors and resolves libraries, and `engine` schedules
+and executes tasks. `bootstrap` connects these components for `cli` and `fx`.
+`architecture-tests` checks the boundaries between modules.
+
+- Run the test suite with `mvn clean verify`. Each module writes test reports to `target/surefire-reports/`.
+- Run `mvn -Pcoverage,distribution clean verify` for JaCoCo reports under each covered module's `target/site/jacoco/` and the executable CLI.
+- After a distribution build, run `python3 ci/stage.py` followed by `python3 ci/self_build.py` to rebuild MiniBuild with its own CLI and compare the results with Maven's build.
+
+See the [packaging and Azure Pipelines guide](packaging/README.md) for
+installer prerequisites and release instructions.
+
+## License
+
+MiniBuild is distributed under the [MIT License](LICENSE).
