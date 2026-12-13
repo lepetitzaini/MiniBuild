@@ -1,0 +1,23 @@
+parameters:
+  - name: cache
+    type: string
+    default: ''
+
+steps:
+  - task: JavaToolInstaller@0
+    inputs:
+      versionSpec: '21'
+      jdkArchitectureOption: x64
+      jdkSourceOption: PreInstalled
+
+  - task: UsePythonVersion@0
+    inputs:
+      versionSpec: '3.12'
+
+  - ${{ if ne(parameters.cache, '') }}:
+      - task: Cache@2
+        inputs:
+          key: '"maven" | "$(Agent.OS)" | "${{ parameters.cache }}" | **/pom.xml'
+          restoreKeys: |
+            "maven" | "$(Agent.OS)"
+          path: $(MAVEN_REPO)

@@ -1,40 +1,160 @@
 trigger:
   branches:
-    include:
-      - '*'
+    include: ['*']
+    exclude: ['refs/tags/latest']
+  tags:
+    include: ['*']
+    exclude: ['latest']
 
 pr:
   branches:
-    include:
-      - '*'
+    include: ['*']
 
 pool:
-  vmImage: ubuntu-latest
+  vmImage: ubuntu-24.04
 
 variables:
-  mavenRepo: '$(Pipeline.Workspace)/.m2/repository'
+  PYTHONUTF8: '1'
+  MAVEN_REPO: $(Pipeline.Workspace)/.m2/repository
 
 stages:
   - stage: Build
     jobs:
-      - job: Verify
+      - job: Bootstrap
         steps:
-          - task: JavaToolInstaller@0
-            inputs:
-              versionSpec: '21'
-              jdkArchitectureOption: 'x64'
-              jdkSourceOption: 'PreInstalled'
+          - template: ci/setup.yml
+            parameters:
+              cache: bootstrap
+          - bash: |
+              mvn -B -ntp "-Dmaven.repo.local=$MAVEN_REPO" -Pdistribution -DskipTests clean package
+            displayName: Compile all modules and package the executable CLI
+          - script: python ci/stage.py
+            displayName: Stage reference JARs and the offline MiniBuild repository
+          - publish: target/bundle
+            artifact: bootstrap
 
-          - task: Cache@2
-            inputs:
-              key: '"maven" | "$(Agent.OS)" | **/pom.xml'
-              path: '$(mavenRepo)'
-
-          - bash: mvn --batch-mode --no-transfer-progress -Dmaven.repo.local="$(mavenRepo)" clean verify
-            displayName: Verify all five Maven modules
-
+  - stage: Test
+    dependsOn: Build
+    jobs:
+      - job: JUnit
+        steps:
+          - template: ci/setup.yml
+            parameters:
+              cache: tests
+          - bash: |
+              xvfb-run -a mvn -B -ntp "-Dmaven.repo.local=$MAVEN_REPO" -Pcoverage -Dminibuild.uiTests=true clean verify
+            displayName: Run unit, JavaFX and acceptance tests with JaCoCo
           - task: PublishTestResults@2
             condition: succeededOrFailed()
             inputs:
               testResultsFormat: JUnit
               testResultsFiles: '**/target/surefire-reports/TEST-*.xml'
+              failTaskOnFailedTests: true
+              failTaskOnMissingResultsFile: true
+              testRunTitle: MiniBuild JDK 21
+          - script: python ci/coverage_reports.py
+            displayName: Check all module reports and collect Java sources
+          - task: UseDotNet@2
+            inputs:
+              packageType: sdk
+              version: '8.x'
+          - task: PublishCodeCoverageResults@2
+            inputs:
+              summaryFileLocation: '$(Build.SourcesDirectory)/*/target/site/jacoco/jacoco.xml'
+              pathToSources: '$(Build.SourcesDirectory)/target/coverage-sources'
+              failIfCoverageEmpty: true
+
+  - stage: Quality
+    dependsOn: Test
+    jobs:
+      - job: SelfBuild
+        steps:
+          - template: ci/setup.yml
+          - task: DownloadPipelineArtifact@2
+            inputs:
+              artifactName: bootstrap
+              targetPath: '$(Build.SourcesDirectory)/target/bundle'
+          - script: python ci/self_build.py
+            displayName: Rebuild MiniBuild, compare APIs and reproduce the four-module sample
+
+  - stage: Package
+    dependsOn: Quality
+    jobs:
+      - job: Native
+        strategy:
+          matrix:
+            Linux:
+              image: ubuntu-24.04
+              platformName: linux
+            Windows:
+              image: windows-2022
+              platformName: windows
+        pool:
+          vmImage: $(image)
+        steps:
+          - template: ci/setup.yml
+            parameters:
+              cache: distribution
+          - bash: |
+              set -eu
+              sudo apt-get update
+              sudo apt-get install -y fakeroot dpkg-dev
+            displayName: Install Debian packaging tools
+            condition: and(succeeded(), eq(variables['Agent.OS'], 'Linux'))
+          - pwsh: |
+              if (!(Get-Command candle.exe -ErrorAction SilentlyContinue)) {
+                choco install wixtoolset --version=3.14.1 -y --no-progress
+                if ($LASTEXITCODE) { exit $LASTEXITCODE }
+                $bin = "${env:ProgramFiles(x86)}\WiX Toolset v3.14\bin"
+                if (!(Test-Path "$bin\candle.exe")) { throw "WiX 3 is missing" }
+                Write-Host "##vso[task.prependpath]$bin"
+              }
+            displayName: Locate WiX 3 for JDK 21
+            condition: and(succeeded(), eq(variables['Agent.OS'], 'Windows_NT'))
+          - pwsh: |
+              mvn -B -ntp "-Dmaven.repo.local=$env:MAVEN_REPO" -Pdistribution clean verify
+            displayName: Verify the platform build and package the CLI
+          - task: PublishTestResults@2
+            condition: succeededOrFailed()
+            inputs:
+              testResultsFormat: JUnit
+              testResultsFiles: '**/target/surefire-reports/TEST-*.xml'
+              failTaskOnFailedTests: true
+              failTaskOnMissingResultsFile: true
+              testRunTitle: 'MiniBuild $(platformName)'
+          - script: python ci/stage.py
+            displayName: Stage platform libraries
+          - script: python -B ci/package.py
+            displayName: Exercise bundled CLI and create native installer
+          - publish: target/release
+            artifact: 'release-$(platformName)'
+
+  - stage: Deploy
+    dependsOn: Package
+    condition: |
+      and(succeeded(),
+          ne(variables['Build.Reason'], 'PullRequest'),
+          ne(variables['Build.SourceBranch'], 'refs/tags/latest'),
+          or(eq(variables['Build.SourceBranch'], 'refs/heads/main'),
+             startsWith(variables['Build.SourceBranch'], 'refs/tags/')))
+    lockBehavior: sequential
+    jobs:
+      - deployment: GitHubRelease
+        environment: minibuild-releases
+        variables:
+          - group: minibuild-release
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+                - download: none
+                - download: current
+                  artifact: release-linux
+                - download: current
+                  artifact: release-windows
+                - bash: bash ci/release.sh
+                  displayName: Publish GitHub release assets
+                  env:
+                    GH_TOKEN: $(MINIBUILD_RELEASE_TOKEN)
+                    GH_REPO: $(Build.Repository.Name)

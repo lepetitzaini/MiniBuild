@@ -1,0 +1,19 @@
+# Limit the image build to the Maven reactor and the checked-in fixtures.
+**
+!pom.xml
+!minibuild.json
+!core/
+!resolver/
+!engine/
+!bootstrap/
+!cli/
+!fx/
+!architecture-tests/
+!samples/
+**/target/
+**/.minibuild/
+**/*.iml
+**/*.jar
+**/.idea/
+**/.vscode/
+**/.env*

@@ -1,2 +1,6 @@
 target/
 .minibuild/
+samples/local/**/*.jar
+.idea/
+.vscode/
+*.patch

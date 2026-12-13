@@ -2,19 +2,26 @@
   "modules": [
     { "name": "core", "directory": "core", "dependencies": [] },
     { "name": "resolver", "directory": "resolver", "dependencies": [{ "module": "core" }] },
-    { "name": "engine", "directory": "engine", "dependencies": [{ "module": "core" }] },
+    { "name": "engine", "directory": "engine", "dependencies": [
+      { "module": "core" },
+      { "artifact": { "group": "org.junit.platform", "name": "junit-platform-console-standalone" }, "version": "1.11.4" }
+    ] },
+    { "name": "bootstrap", "directory": "bootstrap", "dependencies": [
+      { "module": "core" },
+      { "module": "resolver" },
+      { "module": "engine" }
+    ] },
     {
       "name": "cli",
       "directory": "cli",
-      "dependencies": [{ "module": "core" }, { "module": "resolver" }, { "module": "engine" }]
+      "dependencies": [{ "module": "core" }, { "module": "bootstrap" }]
     },
     {
       "name": "fx",
       "directory": "fx",
       "dependencies": [
         { "module": "core" },
-        { "module": "resolver" },
-        { "module": "engine" },
+        { "module": "bootstrap" },
         { "artifact": { "group": "org.openjfx", "name": "javafx-controls" }, "version": "21.0.5" }
       ]
     }
